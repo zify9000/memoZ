@@ -12,7 +12,8 @@ MEMO="$ROOT/.memoZ"
 SKILL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # 阈值与 SKILL.md 健康线保持一致，调阈值只改这里
-IMPL_LINES=30       # 单个 impl 文档一屏
+IMPL_WARN=40       # impl 行数提醒线（自查：是否复述代码/混职责；单职责超线可接受）
+IMPL_HARD=60       # impl 行数强提示线（疑似超职责，拆分或说明理由）
 ARCH_LINES=60       # ARCHITECTURE 一页
 PROGRESS_DOING=4    # PROGRESS"进行中"条数上限
 PENDING_MERGE=4     # "待合并"堆积告警线
@@ -59,7 +60,7 @@ if [[ -d "$MEMO/decision" ]]; then
       rel="$topic/${f##*/}"
       adr_rels+=("$rel")
       n_files=$((n_files + 1))
-      t_field="$(grep -m1 -oE '^- 主题: *\S.*' "$f" | sed 's/^- 主题: *//; s/ *$//')"
+      t_field="$(grep -m1 -oE '^- *主题[:：] *\S.*' "$f" | sed -E 's/^- *主题[:：] *//; s/ *$//')"
       if [[ -z "$t_field" ]]; then
         warn "decision/$rel 缺主题字段 → 补上（主题必须取自词表，且等于所在文件夹名）"
       elif [[ "$t_field" != "$topic" ]]; then
@@ -156,7 +157,11 @@ impl_count=0
 for f in "$MEMO"/impl/*.md; do
   impl_count=$((impl_count + 1))
   lines="$(wc -l < "$f" | tr -d ' ')"
-  [[ "$lines" -le "$IMPL_LINES" ]] || warn "impl/$(basename "$f") ${lines} 行，超 ${IMPL_LINES} 行健康线 → 超了说明是两个职责，拆"
+  if [ "$lines" -gt "$IMPL_HARD" ]; then
+    warn "impl/$(basename "$f") ${lines} 行，超 ${IMPL_HARD} 行强提示线 → 疑似超职责，拆分或说明理由（以职责为准，不以行数为准）"
+  elif [ "$lines" -gt "$IMPL_WARN" ]; then
+    warn "impl/$(basename "$f") ${lines} 行，超 ${IMPL_WARN} 行提醒线 → 自查是否复述代码/混职责；单职责超线可接受并在文档内批注理由"
+  fi
 done
 [[ "$impl_count" -le "$IMPL_FILES" ]] || warn "impl/ 共 ${impl_count} 个文件（>${IMPL_FILES}）→ 在镜像代码结构的信号，退一步合并"
 
@@ -187,7 +192,7 @@ elif [[ -n "$(find "$AUDIT" -mtime +$STALE_DAYS)" ]]; then
 fi
 
 # 10. 易碎行号："文件:行" 写进文档的瞬间就是负债（archive/ 不查；含 // 的是 URL 的 host:port，不算）
-fragile="$(grep -rnoE '[A-Za-z0-9_./-]+\.[A-Za-z0-9]+:[0-9]+' "$MEMO" --include='*.md' --exclude-dir=archive | grep -vE '//' | head -10 || true)"
+fragile="$(grep -rnoE '[A-Za-z0-9_./-]+\.[A-Za-z0-9]+:[0-9]+' "$MEMO" --include='*.md' --exclude-dir=archive | grep -vE '//|([0-9]{1,3}\.){3}[0-9]{1,3}:[0-9]+' | head -10 || true)"
 [[ -z "$fragile" ]] || warn "疑似「文件:行」行号（一改就过期，写接口名不写行号）:
 $fragile"
 

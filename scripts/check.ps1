@@ -11,7 +11,8 @@ $Memo = Join-Path $Root ".memoZ"
 $SkillDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 
 # 阈值与 SKILL.md 健康线保持一致，调阈值只改这里（与 check.sh 同步修改）
-$ImplLines = 30       # 单个 impl 文档一屏
+$ImplWarn = 40       # impl 行数提醒线（自查：是否复述代码/混职责；单职责超线可接受）
+$ImplHard = 60       # impl 行数强提示线（疑似超职责，拆分或说明理由）
 $ArchLines = 60       # ARCHITECTURE 一页
 $ProgressDoing = 4    # PROGRESS"进行中"条数上限
 $PendingMerge = 4     # "待合并"堆积告警线
@@ -78,7 +79,7 @@ if (Test-Path $DecisionDir -PathType Container) {
             $adrFiles += $f
             $topicField = $null
             foreach ($line in (Get-Content $f.FullName -Encoding UTF8)) {
-                $tm = [regex]::Match($line, '^- 主题:\s*(\S.*?)\s*$')
+                $tm = [regex]::Match($line, '^[- ]*主题[:：]\s*(\S.*?)\s*$')
                 if ($tm.Success) { $topicField = $tm.Groups[1].Value; break }
             }
             if (-not $topicField) {
@@ -182,8 +183,10 @@ if (Test-Path $ImplDir -PathType Container) {
 }
 foreach ($f in $implAll) {
     $lines = (Get-Content $f.FullName -Encoding UTF8).Count
-    if ($lines -gt $ImplLines) {
-        Warn "impl/$($f.Name) $lines 行，超 $ImplLines 行健康线 → 超了说明是两个职责，拆"
+    if ($lines -gt $ImplHard) {
+        Warn "impl/$($f.Name) $lines 行，超 $ImplHard 行强提示线 → 疑似超职责，拆分或说明理由（以职责为准，不以行数为准）"
+    } elseif ($lines -gt $ImplWarn) {
+        Warn "impl/$($f.Name) $lines 行，超 $ImplWarn 行提醒线 → 自查是否复述代码/混职责；单职责超线可接受并在文档内批注理由"
     }
 }
 if ($implAll.Count -gt $ImplFiles) {
@@ -234,7 +237,7 @@ $mdFiles = @(Get-ChildItem $Memo -Recurse -File -Filter "*.md" | Where-Object { 
 $fragile = @()
 foreach ($hit in ($mdFiles | Select-String -Pattern '[A-Za-z0-9_./-]+\.[A-Za-z0-9]+:[0-9]+')) {
     foreach ($m in $hit.Matches) {
-        if ($m.Value -notmatch '//') { $fragile += "$($hit.Path):$($hit.LineNumber): $($m.Value)" }
+        if ($m.Value -notmatch '//' -and $m.Value -notmatch '([0-9]{1,3}\.){3}[0-9]{1,3}:[0-9]+') { $fragile += "$($hit.Path):$($hit.LineNumber): $($m.Value)" }
     }
 }
 $fragile = @($fragile | Select-Object -First 10)
