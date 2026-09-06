@@ -1,27 +1,69 @@
+<div align="center">
+
 # memoZ
 
-面向 AI agent 的项目记忆文档结构：为项目搭建一套对抗上下文重置的长期记忆体系，初始化时拉出框架，开发过程中由 agent 伴随维护。
+**给 AI agent 的项目记忆体系**——把记忆沉淀在磁盘上，对抗上下文重置
 
-## 解决的问题
+[![type](https://img.shields.io/badge/type-AI_agent_skill-blue)](https://github.com/zify9000/memoZ)
+[![platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](https://github.com/zify9000/memoZ)
 
-AI agent 的上下文会被压缩和重置，磁盘文档是它唯一的长期记忆。本 skill 在项目中建立七个各司其职的文件，构成一条完整的追问链：
+</div>
 
-**要做什么产品（SOUL）→ 产品长什么样（design）→ 为什么是这个样子（decision）→ 产品的内部细节（impl）→ 骨架是什么（ARCHITECTURE）→ 现在进行到哪（PROGRESS）→ 怎么维护这套体系（AGENTS）**
+> [!IMPORTANT]
+> **核心原则**：稳定的、代码推不出来的信息才值得写成文档；代码能回答的问题，让 agent 去问代码。
 
+## 为什么需要它
+
+AI agent 的上下文会被压缩和重置，磁盘文档是它唯一的长期记忆。memoZ 在项目中建立七个各司其职的文件，构成一条完整的追问链——agent 冷启动时按固定顺序读完，即可恢复对项目的完整理解：
+
+```mermaid
+flowchart LR
+    SOUL["SOUL<br/>要做什么产品"] --> design["design/<br/>产品长什么样"]
+    design --> decision["decision/<br/>为什么是这个样子"]
+    decision --> impl["impl/<br/>产品的内部细节"]
+    impl --> ARCH["ARCHITECTURE<br/>骨架是什么"]
+    ARCH --> PROGRESS["PROGRESS<br/>进行到哪一步"]
+    PROGRESS --> AGENTS["AGENTS<br/>怎么维护这套体系"]
 ```
-.memoZ/           # 项目记忆层：六个文件收敛在这一个点目录里
-  SOUL.md        # 要做什么产品（最稳定，人写，项目的定位与初心）
-  design/        # 产品长什么样（按架构/功能组织的设计文档，活文档、原地更新）
-  decision/      # 为什么是这个样子（ADR 决策记录，agent 起草、人核对）
-    INDEX.md     # 决策索引，冷启动先读它
-    archive/     # 被合并取代的旧 ADR（冷存储）
-  impl/          # 产品的内部细节（模块级实现说明）
-  ARCHITECTURE.md  # 骨架（一页地图）
-  PROGRESS.md    # 进行到哪一步（每次任务收口更新）
-AGENTS.md        # "项目记忆体系"章节，由 sync 脚本机械写入（留在项目根）
+
+## 七个文件，一条追问链
+
+| 文件 | 回答的问题 | 稳定性 | 谁来写 |
+|:-----|:-----------|:-------|:-------|
+| `.memoZ/SOUL.md` | 要做什么产品、明确不做什么 | 最稳定 | 人写 |
+| `.memoZ/design/` | 产品长什么样（活文档，原地更新） | 稳定 | agent |
+| `.memoZ/decision/` | 当初为什么这样拍板（ADR） | 稳定 | agent 起草、人核对 |
+| `.memoZ/impl/` | 产品的内部细节（模块级） | 半稳定 | agent 随改动更新 |
+| `.memoZ/ARCHITECTURE.md` | 骨架是什么（一页地图） | 稳定 | agent |
+| `.memoZ/PROGRESS.md` | 进行到哪一步（活态快照） | 易变 | agent 每次任务收口 |
+| `AGENTS.md` | 这套体系如何维护 | 稳定 | sync 脚本机械写入 |
+
+`decision/` 内部：`INDEX.md`（决策索引，冷启动先读）＋ `<主题>/`（按主题词表分类的 ADR，按需创建）＋ `archive/`（被合并取代的旧 ADR，按主题分目录冷存储，文件名=原编号）。
+
+## 内置防腐机制
+
+- **三层防腐**：索引筛查（O(1) 查阅）→ 状态流转（新旧决策可追溯）→ 合并归档（旧 ADR 进冷存储）
+- **机器校验**：`check.sh` / `check.ps1` 逐条 WARN——漏登记、幽灵条目、ADR 落盘错位、超期草稿、行数条数健康线
+- **章节同步**：`sync.sh` / `sync.ps1` 把维护规则机械写入项目根的 AGENTS.md，被篡改或过期可校验
+- **人机分工**：agent 当场起草 ADR，人核对后才生效——agent 以为的理由不一定是人的理由
+
+## 快速上手
+
+1. 把本仓库放进 agent 的 skills 目录（如 `~/.agents/skills/memoZ`）
+2. 在项目里对 agent 说：**"用 memoZ 初始化项目记忆体系"**——它会探查代码、拉出整套框架，并与你确认 SOUL（定位、边界、成功判据）
+3. 此后进入伴随开发模式：日常维护规则已写进项目根的 AGENTS.md，agent 每次会话自动执行
+
+脚本也可以直接跑：
+
+```bash
+# 安装/同步 AGENTS.md 的"项目记忆体系"章节（Windows 用 scripts/sync.ps1）
+bash scripts/sync.sh <项目根目录>
+
+# 内容层机器校验，防腐健康线逐条 WARN（Windows 用 scripts/check.ps1）
+bash scripts/check.sh <项目根目录>
 ```
 
-核心原则：**稳定的、代码推不出来的信息才值得写成文档；代码能回答的问题，让 agent 去问代码。**
+完整方法论（模板、触发时机、体检流程、反模式）见 [SKILL.md](SKILL.md)。
 
 ## 仓库结构
 
