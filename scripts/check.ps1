@@ -18,6 +18,7 @@ $ProgressDoing = 4    # PROGRESS"进行中"条数上限
 $PendingMerge = 4     # "待合并"堆积告警线
 $ImplFiles = 12       # impl 文件总数告警线
 $StaleDays = 30       # 体检超期 / 草稿老化天数
+$DraftPile = 15       # DRAFTS.md 草稿堆积告警线（建议安排一次集中核对）
 
 $script:Findings = 0
 function Warn([string]$Msg) { Write-Output "WARN: $Msg"; $script:Findings++ }
@@ -33,16 +34,21 @@ if ($LASTEXITCODE -ne 0) {
     Warn "AGENTS.md 章节缺失/被篡改/过期 → 重跑 sync.ps1 同步"
 }
 
-# 提取 INDEX.md 的局部区块：主题词表 / 决策区（## 决策 与 ## 归档区 之间）/ 归档区（## 归档区 之后）。
-# 决策区与归档区都有「| 编号」行，必须分区块解析，否则互相误报。
+# 提取三个索引：INDEX.md（主题词表带「NN-」序号 + 只装已生效决策的决策区）、
+# DRAFTS.md（草稿队列）、ARCHIVE.md（归档映射，兼容 v16 前留在 INDEX 的 ## 归档区）。
 $DecisionDir = Join-Path $Memo "decision"
 $Index = Join-Path $DecisionDir "INDEX.md"
+$Drafts = Join-Path $DecisionDir "DRAFTS.md"
+$ArchIndex = Join-Path $DecisionDir "ARCHIVE.md"
 $adrFiles = @()
+$draftFiles = @()
 $flatFiles = @()
-$archFiles = @()          # 全部档案文件（相对 archive/ 的路径 -> 然后转绝对）
+$archFiles = @()
 $vocab = @()
-$decisionLines = @()      # 决策区块文本行
-$archiveLines = @()       # 归档区块文本行
+$decisionLines = @()      # INDEX 决策区块文本行
+$archiveLines = @()       # 归档映射行（ARCHIVE.md 或 INDEX 旧区块）
+$draftRows = @()          # DRAFTS.md 表格行
+$indexHasArchiveSection = $false
 if (Test-Path $Index) {
     $indexLines = Get-Content $Index -Encoding UTF8
     $inVocab = $false
@@ -51,53 +57,79 @@ if (Test-Path $Index) {
     foreach ($line in $indexLines) {
         if ($line -match '^## 主题词表') { $inVocab = $true; $inDecision = $false; $inArchive = $false; continue }
         if ($line -match '^## 决策') { $inVocab = $false; $inDecision = $true; $inArchive = $false; continue }
-        if ($line -match '^## 归档区') { $inVocab = $false; $inDecision = $false; $inArchive = $true; continue }
+        if ($line -match '^## 归档区') { $inVocab = $false; $inDecision = $false; $inArchive = $true; $indexHasArchiveSection = $true; continue }
         if ($line -match '^## ') { $inVocab = $false; $inDecision = $false; $inArchive = $false }
         if ($inVocab -and $line.Trim() -ne '' -and $line -notmatch '^（') {
             $vocab += ($line -split '/' | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' })
         }
         if ($inDecision) { $decisionLines += $line }
-        if ($inArchive) { $archiveLines += $line }
+        if ($inArchive -and $line -match '^\|\s*\d{4}\s') { $archiveLines += $line }
     }
 }
+if (Test-Path $ArchIndex) {
+    $archiveLines += @(Get-Content $ArchIndex -Encoding UTF8 | Where-Object { $_ -match '^\|\s*\d{4}\s' })
+}
+if (Test-Path $Drafts) {
+    $draftRows = @(Get-Content $Drafts -Encoding UTF8 | Where-Object { $_ -match '^\|\s*\d{4}-\d{2}-\d{2}\s*\|' })
+}
 
-# 2. decision/：活跃 ADR 落盘布局（ADR 按主题词表分类落盘 decision/<主题>/NNNN-标题.md）
+# 2. decision/：活跃 ADR 落盘布局
+#    ADR 落盘 decision/<序号-主题>/NNNN-标题.md；主题字段写纯主题词（不带序号），比对时剥掉文件夹的 NN- 前缀。
 if (Test-Path $DecisionDir -PathType Container) {
     $flatFiles = @(Get-ChildItem $DecisionDir -File -Filter "*.md" | Where-Object { $_.Name -match '^\d{4}' })
     foreach ($f in $flatFiles) {
-        Warn "decision/$($f.Name) 仍是平铺旧布局 → 按其主题字段移入 decision/<主题>/（编号不变，INDEX.md 无需改）"
+        Warn "decision/$($f.Name) 仍是平铺旧布局 → 按其主题字段移入 decision/<序号-主题>/（编号不变）"
     }
     foreach ($d in @(Get-ChildItem $DecisionDir -Directory | Where-Object { $_.Name -ne 'archive' })) {
-        if ($vocab.Count -gt 0 -and -not ($vocab -contains $d.Name)) {
-            Warn "decision/$($d.Name)/ 不在 INDEX.md 主题词表中 → 不自造文件夹：先登记词表，或改用已有主题"
+        $topic = $d.Name
+        $bare = $topic -replace '^\d{2}-', ''
+        $prefix = ''
+        if ($bare -ne $topic) { $prefix = $topic.Substring(0, 3) }
+        if ($bare -eq $topic) {
+            Warn "decision/$topic/ 主题文件夹缺两位序号前缀（应为 NN-主题词，NN- 只为让 ls 有序）→ 按词表序号补上（ADR 编号不动）"
+        }
+        if ($vocab.Count -gt 0 -and -not ($vocab -contains $bare) -and -not ($vocab -contains $topic)) {
+            Warn "decision/$topic/ 不在 INDEX.md 主题词表中 → 不自造文件夹：先登记词表，或改用已有主题"
         }
         $files = @(Get-ChildItem $d.FullName -File -Filter "*.md" | Where-Object { $_.Name -match '^\d{4}' })
         if ($files.Count -eq 0) {
-            Warn "decision/$($d.Name)/ 是空文件夹 → 主题文件夹按需创建，空的删掉"
+            Warn "decision/$topic/ 是空文件夹 → 主题文件夹按需创建，空的删掉"
         }
         foreach ($f in $files) {
             $adrFiles += $f
             $topicField = $null
             foreach ($line in (Get-Content $f.FullName -Encoding UTF8)) {
                 $tm = [regex]::Match($line, '^[- ]*主题[:：]\s*(\S.*?)\s*$')
-                if ($tm.Success) { $topicField = $tm.Groups[1].Value; break }
+                if ($tm.Success) { $topicField = $tm.Groups[1].Value -replace '^\d{2}-', ''; break }
             }
             if (-not $topicField) {
-                Warn "decision/$($d.Name)/$($f.Name) 缺主题字段 → 补上（主题必须取自词表，且等于所在文件夹名）"
-            } elseif ($topicField -ne $d.Name) {
-                Warn "decision/$($d.Name)/$($f.Name) 主题字段「$topicField」与所在文件夹不一致 → 移入 decision/$topicField/ 或改主题字段"
+                Warn "decision/$topic/$($f.Name) 缺主题字段 → 补上（写纯主题词、不带序号，且等于文件夹名去掉 NN- 前缀）"
+            } elseif ($topicField -ne $bare) {
+                Warn "decision/$topic/$($f.Name) 主题字段「$topicField」与所在文件夹不一致 → 移入 decision/$prefix$topicField/ 或改主题字段"
             }
+            if (Select-String -Path $f.FullName -Pattern '状态.*草稿' -Quiet) { $draftFiles += $f }
         }
     }
 }
 
-# 3. decision/：决策区 INDEX ↔ 活跃 ADR 互查（只扫 ## 决策 区块）
+# 3. INDEX.md 决策区 ↔ 活跃 ADR 互查（决策区只装已生效的：非草稿文件必须在，草稿不该在）
 if (Test-Path $Index) {
     foreach ($f in $adrFiles) {
         $n = ([regex]::Match($f.Name, '^\d+')).Value
-        if (-not ($decisionLines | Select-String -Pattern "^\|\s*$n " -Quiet)) {
+        $isDraft = @($draftFiles | Where-Object { $_.FullName -eq $f.FullName }).Count -gt 0
+        $inIndex = @($decisionLines | Select-String -Pattern "^\|\s*$n " ).Count -gt 0
+        if ($isDraft) {
+            if ($inIndex) {
+                Warn "decision/$($f.Directory.Name)/$($f.Name) 仍是草稿却登在 INDEX.md 决策区 → 草稿行挪到 DRAFTS.md，核对通过再搬回来"
+            }
+            continue
+        }
+        if (-not $inIndex) {
             Warn "decision/$($f.Directory.Name)/$($f.Name) 未登记 INDEX.md 决策区（漏登记）"
         }
+    }
+    if ($indexHasArchiveSection) {
+        Warn "INDEX.md 仍有 ## 归档区 小节（v16 前布局）→ 整节剪到 decision/ARCHIVE.md，账本只留热信息"
     }
     foreach ($line in $decisionLines) {
         $m = [regex]::Match($line, '^\|\s*(\d{4}) ')
@@ -114,63 +146,95 @@ if (Test-Path $Index) {
     Warn "decision/INDEX.md 缺失"
 }
 
-# 4. 归档区（archive/）：布局 + INDEX 归档区 ↔ 档案文件互查
-#    规范：archive/<主题>/<原编号>.md，文件名即原编号（4 位数字）；正文首行保留 # ADR-NNNN: 标题。
+# 3b. DRAFTS.md ↔ 草稿文件互查（文件是草稿就必须有行；有行就必须还是草稿）
+if (Test-Path $Drafts) {
+    foreach ($f in $draftFiles) {
+        $n = ([regex]::Match($f.Name, '^\d+')).Value
+        if (@($draftRows | Select-String -Pattern "\|\s*$n\s").Count -eq 0) {
+            Warn "decision/$($f.Directory.Name)/$($f.Name) 是草稿但未登记 DRAFTS.md（漏登记）"
+        }
+    }
+    foreach ($line in $draftRows) {
+        $m = [regex]::Match($line, '^\|\s*\d{4}-\d{2}-\d{2}\s*\|\s*(\d{4})\s')
+        if ($m.Success) {
+            $n = $m.Groups[1].Value
+            if (@($draftFiles | Where-Object { $_.Name -like "$n-*" }).Count -eq 0) {
+                Warn "DRAFTS.md 行 $n 对应文件已不是草稿（幽灵条目）→ 核对通过后把行搬进 INDEX.md 决策区"
+            }
+        }
+    }
+    if ($draftRows.Count -gt $DraftPile) {
+        Warn "DRAFTS.md 共 $($draftRows.Count) 条草稿（>$DraftPile）→ 建议安排一次集中核对，别让欠条烂在抽屉里"
+    }
+} elseif ($draftFiles.Count -gt 0) {
+    Warn "decision/DRAFTS.md 缺失，但有 $($draftFiles.Count) 条草稿 ADR → 建 DRAFTS.md 登记（草稿不登 INDEX.md）"
+}
+
+# 4. 归档（archive/ + ARCHIVE.md）：布局 + 档案 ↔ 归档映射互查
+#    规范：archive/<序号-主题>/<原编号>.md，文件名即原编号；正文首行保留 # ADR-NNNN: 标题。
 $ArchiveDir = Join-Path $DecisionDir "archive"
 if (Test-Path $ArchiveDir -PathType Container) {
+    if ($archiveLines.Count -eq 0) {
+        Warn "decision/archive/ 有内容但 ARCHIVE.md 没有映射行 → 归档映射要维护，或档案误入"
+    }
     # 4a. 平铺残留：archive 根不应有任何 .md
     foreach ($f in @(Get-ChildItem $ArchiveDir -File -Filter "*.md")) {
-        Warn "archive 根仍有平铺残留 $($f.Name) → 按原主题移入 archive/<主题>/<原编号>.md"
+        Warn "archive 根仍有平铺残留 $($f.Name) → 按原主题移入 archive/<序号-主题>/<原编号>.md"
     }
-    # 4b. 按主题子目录
+    # 4b. 按主题子目录（目录名与 decision/ 下主题文件夹同号同名）
     foreach ($d in @(Get-ChildItem $ArchiveDir -Directory)) {
-        if ($vocab.Count -gt 0 -and -not ($vocab -contains $d.Name)) {
-            Warn "archive/$($d.Name)/ 不在 INDEX.md 主题词表中 → 归档也应按主题归位，不自造文件夹"
+        $topic = $d.Name
+        $bare = $topic -replace '^\d{2}-', ''
+        if ($bare -eq $topic) {
+            Warn "archive/$topic/ 缺少与主题文件夹一致的 NN- 序号前缀 → 跟着主目录一起补号"
+        }
+        if ($vocab.Count -gt 0 -and -not ($vocab -contains $bare) -and -not ($vocab -contains $topic)) {
+            Warn "archive/$topic/ 不在 INDEX.md 主题词表中 → 归档也应按主题归位，不自造文件夹"
+        }
+        if (-not (Test-Path (Join-Path $DecisionDir $topic) -PathType Container)) {
+            Warn "archive/$topic/ 在 decision/ 下没有同名主题文件夹 → 目录名要与主目录一致（同号同名）"
         }
         $files = @(Get-ChildItem $d.FullName -File -Filter "*.md")
         if ($files.Count -eq 0) {
-            Warn "archive/$($d.Name)/ 是空文件夹 → 空的删掉"
+            Warn "archive/$topic/ 是空文件夹 → 空的删掉"
         }
         foreach ($f in $files) {
             if ($f.Name -notmatch '^\d{4}\.md$') {
-                Warn "archive/$($d.Name)/$($f.Name) 文件名必须是 <原编号>.md（如 0017.md），便于 INDEX 归档区映射查找"
+                Warn "archive/$topic/$($f.Name) 文件名必须是 <原编号>.md（如 0017.md），便于 ARCHIVE.md 映射查找"
                 continue
             }
             $archFiles += $f
             $n = $f.BaseName
             $first = (Get-Content $f.FullName -Encoding UTF8 -TotalCount 1)
             if ($first -notmatch "^#\s*ADR-$n[:：]") {
-                Warn "archive/$($d.Name)/$($f.Name) 正文首行未保留原编号标题 # ADR-${n}:（映射查找会断）"
-            }
-        }
-    }
-    # 4c. INDEX 归档区 ↔ 档案文件互查
-    if (Test-Path $Index -and $archiveLines.Count -gt 0) {
-        foreach ($f in $archFiles) {
-            $n = $f.BaseName
-            if (-not ($archiveLines | Select-String -Pattern "^\|\s*$n " -Quiet)) {
-                Warn "archive/$($f.Directory.Name)/$($f.Name) 未登记 INDEX.md 归档区（漏登记）"
-            }
-        }
-        foreach ($line in $archiveLines) {
-            $m = [regex]::Match($line, '^\|\s*(\d{4}) ')
-            if ($m.Success) {
-                $n = $m.Groups[1].Value
-                if (-not @($archFiles | Where-Object { $_.BaseName -eq $n })) {
-                    Warn "INDEX.md 归档区行 $n 无对应档案文件（幽灵条目）"
-                }
+                Warn "archive/$topic/$($f.Name) 正文首行未保留原编号标题 # ADR-${n}:（映射查找会断）"
             }
         }
     }
 }
-if (-not (Test-Path $ArchiveDir) -and (Test-Path $Index) -and $archiveLines.Count -gt 0) {
-    Warn "INDEX.md 存在归档区，但 decision/archive/ 目录不存在 → 归档区与文件系统对不上"
+# 4c. 档案文件 ↔ ARCHIVE.md 映射行互查
+foreach ($f in $archFiles) {
+    $n = $f.BaseName
+    if (@($archiveLines | Select-String -Pattern "^\|\s*$n\s").Count -eq 0) {
+        Warn "archive/$($f.Directory.Name)/$($f.Name) 未登记归档映射（ARCHIVE.md 漏登记）"
+    }
+}
+foreach ($line in $archiveLines) {
+    $m = [regex]::Match($line, '^\|\s*(\d{4}) ')
+    if ($m.Success) {
+        $n = $m.Groups[1].Value
+        if (@($archFiles | Where-Object { $_.BaseName -eq $n }).Count -eq 0) {
+            Warn "ARCHIVE.md 映射行 $n 无对应档案文件（幽灵条目）→ 要么把文件放回 decision/<序号-主题>/，要么补档"
+        }
+    }
+}
+if (-not (Test-Path $ArchiveDir) -and $archiveLines.Count -gt 0) {
+    Warn "存在归档映射行，但 decision/archive/ 目录不存在 → 映射与文件系统对不上"
 }
 
 # 5. decision/：草稿老化（LastWriteTime 超 StaleDays，提醒用户核对——理由必须人来核）
-foreach ($f in $adrFiles) {
-    if ((Select-String -Path $f.FullName -Pattern '状态.*草稿' -Quiet) -and
-        ($f.LastWriteTime -lt (Get-Date).AddDays(-$StaleDays))) {
+foreach ($f in $draftFiles) {
+    if ($f.LastWriteTime -lt (Get-Date).AddDays(-$StaleDays)) {
         Warn "decision/$($f.Directory.Name)/$($f.Name) 草稿悬挂超 $StaleDays 天 → 提醒用户核对，别让草稿烂在堆里"
     }
 }
