@@ -140,7 +140,7 @@ if (Test-Path $ArchiveDir -PathType Container) {
             $n = $f.BaseName
             $first = (Get-Content $f.FullName -Encoding UTF8 -TotalCount 1)
             if ($first -notmatch "^#\s*ADR-$n[:：]") {
-                Warn "archive/$($d.Name)/$($f.Name) 正文首行未保留原编号标题 # ADR-$n:（映射查找会断）"
+                Warn "archive/$($d.Name)/$($f.Name) 正文首行未保留原编号标题 # ADR-${n}:（映射查找会断）"
             }
         }
     }
@@ -228,7 +228,7 @@ if (Test-Path $Progress) {
 $Audit = Join-Path $Memo ".last-audit"
 if (-not (Test-Path $Audit)) {
     Warn ".memoZ/.last-audit 不存在 → 从未体检或记录丢失，建议做一次记忆体检"
-} elseif ((Get-Item $Audit).LastWriteTime -lt (Get-Date).AddDays(-$StaleDays)) {
+} elseif (((Get-Item $Audit -Force).LastWriteTime) -lt (Get-Date).AddDays(-$StaleDays)) {
     Warn "距上次体检超 $StaleDays 天 → 建议做一次记忆体检"
 }
 
